@@ -10,6 +10,8 @@ from bs4 import BeautifulSoup
 
 from openai import OpenAI
 
+from pipeline.media import FFMPEG
+from pipeline.models import generate_text
 from pipeline.scraper.reviews import scrape_page_content
 
 
@@ -144,7 +146,7 @@ def _download_video(video_url: str | None, run_dir: Path, duration: int = 15) ->
         raw_path.write_bytes(resp.content)
 
         result = subprocess.run(
-            ["ffmpeg", "-y", "-i", str(raw_path), "-t", str(duration), "-c", "copy", str(trimmed_path)],
+            [FFMPEG, "-y", "-i", str(raw_path), "-t", str(duration), "-c", "copy", str(trimmed_path)],
             capture_output=True,
         )
         raw_path.unlink(missing_ok=True)
@@ -164,25 +166,20 @@ def _extract_image_features(product_name: str, description: str, image_paths: li
     if not image_paths:
         return ""
     try:
-        content = [
-            {
-                "type": "text",
-                "text": (
-                    f"Product: {product_name}\n\n"
-                    f"Existing text description: {description[:400]}\n\n"
-                    "The images below are product photos. Some may be infographics or diagrams with text callouts "
-                    "explaining features, specs, or how the product works. Extract any useful product information "
-                    "visible in the images that is NOT already covered in the text description above — things like "
-                    "how the product is used, key features, materials, capacity, safety info, or physical mechanics. "
-                    "Return only the extracted information as plain sentences. If nothing new is visible beyond the "
-                    "text description, return an empty string."
-                ),
-            }
-        ]
+        prompt = (
+            f"Product: {product_name}\n\n"
+            f"Existing text description: {description[:400]}\n\n"
+            "The images below are product photos. Some may be infographics or diagrams with text callouts "
+            "explaining features, specs, or how the product works. Extract any useful product information "
+            "visible in the images that is NOT already covered in the text description above — things like "
+            "how the product is used, key features, materials, capacity, safety info, or physical mechanics. "
+            "Return only the extracted information as plain sentences. If nothing new is visible beyond the "
+            "text description, return NONE."
+        )
 
         SUPPORTED = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
         MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
-        loaded = 0
+        images = []
         for path_str in image_paths[:8]:
             path = Path(path_str)
             ext = path.suffix.lower()
@@ -197,22 +194,16 @@ def _extract_image_features(product_name: str, description: str, image_paths: li
                 else:
                     media_type = MEDIA_TYPES.get(ext, "image/jpeg")
                 data = base64.standard_b64encode(raw).decode("utf-8")
-                content.append({"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{data}"}})
-                loaded += 1
+                images.append(f"data:{media_type};base64,{data}")
             except Exception:
                 continue
 
-        if not loaded:
+        if not images:
             return ""
 
         client = OpenAI(max_retries=5)
-        response = client.chat.completions.create(
-            model="gpt-5.4",
-            max_completion_tokens=400,
-            messages=[{"role": "user", "content": content}],
-        )
-        result = response.choices[0].message.content.strip()
-        return result
+        result, _ = generate_text(client, prompt, images=images)
+        return "" if result == "NONE" else result
     except Exception as e:
         print(f"  [scraper] image feature extraction failed: {e}")
         return ""

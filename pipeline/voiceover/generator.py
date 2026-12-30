@@ -5,7 +5,8 @@ from pathlib import Path
 
 from elevenlabs import VoiceSettings
 from elevenlabs.client import ElevenLabs
-from mutagen.mp3 import MP3
+
+from pipeline.voiceover.timing import prepare_voiceover
 
 # ── Config ────────────────────────────────────────────────────────────────────
 # Set ELEVENLABS_VOICE_ID in your environment, or replace the fallback string.
@@ -58,19 +59,16 @@ def generate_voiceovers(run_dir: Path) -> list[dict]:
         mp3_path = audio_dir / f"audio_{i + 1:02d}_{slug}.mp3"
         mp3_path.write_bytes(audio_bytes)
 
-        duration = _get_duration(mp3_path)
-
         result = {
             "script_type_id": vp["script_type_id"],
             "script_type_name": script_type_name,
-            "audio_path": str(mp3_path),
-            "duration_seconds": duration,
+            **prepare_voiceover(mp3_path),
             "voice_id": VOICE_ID,
             "model_id": MODEL_ID,
             "voiceover_notes": voiceover_notes,
         }
 
-        print(f"  {duration:.1f}s → {mp3_path.name}")
+        print(f"  {result['duration_seconds']:.2f}s -> {Path(result['audio_path']).name}")
         results.append(result)
 
     summary_path = audio_dir / "audio.json"
@@ -99,8 +97,3 @@ def _call_elevenlabs(client: ElevenLabs, text: str) -> bytes:
                 time.sleep(2 ** attempt)
             else:
                 raise
-
-
-def _get_duration(mp3_path: Path) -> float:
-    audio = MP3(str(mp3_path))
-    return round(audio.info.length, 2)

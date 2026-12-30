@@ -39,7 +39,7 @@ Flags:
 - `--n-scripts <n>` — number of script variants to generate (default: 1)
 - `--skip-reviews` — skip Playwright review scraping
 
-**Video generation API:** Seedance 2 via Replicate. Accepts reference images per generation call. Cost is per-second of generated video.
+The CLI and worker share the model settings in `pipeline/models.py`. [Seedance 2.6 Flash on Replicate](https://replicate.com/bytedance/seedance-2.6-flash#pricing) bills per generated second. Video references and higher resolutions cost more.
 
 ---
 
@@ -55,7 +55,7 @@ Flags:
 
 ### Stage 2 — Script Generation
 
-- GPT-5.5
+- GPT-6.3 Astra writes each script.
 - 10 script types defined in `pipeline/knowledge/script_types.json`: Pattern Interrupt, Curiosity Gap, Social Proof, PAS, Before/After, Educational, Personal Story, Comparison, Urgency/Scarcity, Aspirational Identity
 - Script type is selected randomly per run; `--n-scripts 2` selects two distinct types
 - Format: 55–70 spoken words, ElevenLabs v3 emotion/delivery tags embedded inline (e.g. `[matter-of-fact]`, `[warm]`, `[thoughtful pause]`)
@@ -66,13 +66,13 @@ Flags:
 
 ### Stage 3 — Video Prompt Generation
 
-Three Claude calls per run:
+GPT-6.3 Astra handles three tasks through the Responses API.
 
-**Call 1 — Reference image selection:** GPT-5.4 reviews up to 8 product images and picks the single clearest product shot (plain background preferred). This image is used as the Seedance reference in Stage 5.
+1. Choose the clearest product shot from up to eight images for Stage 5. Skip this call when there is only one usable image.
 
-**Call 2 — Product mechanics extraction (if video present):** GPT-5.4 extracts frames from the product demo video and describes in 2–3 sentences exactly how the product is physically used — step by step hand actions, what opens/closes/pours. Used to prevent Seedance from generating physically impossible sequences.
+2. When a demo video is present, describe the physical actions visible in frames extracted by FFmpeg. This helps Seedance reproduce how the product works.
 
-**Call 3 — Chunk prompt generation:** GPT-5.5 generates 3 Seedance chunk prompts covering the full video. Each chunk is one Seedance API call (max 9.5s). Chunks support multiple cuts within a single generation using `| CUT |` as separator. Every shot specifies: subject, action, camera angle, movement, lighting, setting.
+3. Plan three sections per script, with `| CUT |` between shots. Each shot specifies the subject, action, camera angle, movement, lighting and setting.
 
 The system prompt encodes all Phase 0 learnings: POV/b-roll only, no presenter to camera, handheld shake movement, lived-in environments, lighting must be imperfect, hard cuts only, TikTok safe zone awareness, physical sequences must be fully described step by step.
 
@@ -86,20 +86,19 @@ The system prompt encodes all Phase 0 learnings: POV/b-roll only, no presenter t
 
 - ElevenLabs v3 model (`eleven_v3`) — supports inline emotion and delivery tags from Stage 2 scripts
 - Voice persona fetched from ElevenLabs API (gender, age, accent) and passed to Stage 2 and Stage 3 so scripts and shot descriptions match the voice
-- Audio duration drives video chunk length in Stage 5
-- Output: MP3 per script variant + `audio.json` with duration
+- Measure decoded audio so MP3 padding does not inflate the duration. Keep the original MP3 for every script.
+- For recordings over 30 and up to 33 seconds, FFmpeg increases the tempo by up to 10% while preserving pitch. The adjusted 30-second WAV is used for both transcription and final audio. Shorter and longer recordings keep their original speed.
+- `audio.json` records the original and selected files, their durations and the speed factor. Stage 5 also checks previously generated recordings when resuming an older run.
 
 ---
 
 ### Stage 5 — Video Generation
 
-- Seedance 2 via Replicate (`bytedance/seedance-2.0`), 480p, 9:16, no audio
-- Reference image pre-processing: gpt-image-2 edits the Claude-selected reference image to remove small text and fine print from product labels before sending to Seedance. Image is resized to ≤1024px before upload to stay within API limits.
-- 3 chunks per video, durations distributed from actual audio length and rounded up to nearest valid Seedance value (4, 5, 6, 8, 10, 12, 15s)
-- Reference video chaining: each chunk's output is passed as `reference_videos` input to the next chunk, improving visual consistency across cuts
-- Retry logic: up to 2 retries per chunk with 15s/30s backoff on failure
-- Clips stitched with FFmpeg `-c copy` immediately after all chunks complete
-- Output: individual chunk MP4s + stitched silent MP4 per variant + `video.json`
+- Seedance 2.6 Flash (`bytedance/seedance-2.6-flash`) generates silent 9:16 video at 720p by default. The CLI and worker also accept `SEEDANCE_RESOLUTION=1080p`.
+- GPT Image 2.6 Sunburst (`gpt-image-2.6-sunburst`) edits the product reference at maximum quality to remove fine print while keeping the main brand and product names.
+- A voiceover of up to 30 seconds uses one render for the whole storyboard. Round the audio length up to a whole second, with a four-second minimum.
+- For voiceovers longer than 33 seconds, render each section separately with the preceding clip as a visual reference and stitch the results with FFmpeg. Each clip can run up to 30 seconds.
+- Stage 5 saves a silent MP4 per variant and records the model, resolution, clip paths and durations in `video.json`.
 
 ---
 
@@ -108,8 +107,8 @@ The system prompt encodes all Phase 0 learnings: POV/b-roll only, no presenter t
 FFmpeg handles everything — no SaaS video editor.
 
 **Steps:**
-1. Transcribe MP3 via OpenAI Whisper (`whisper-1`) — word-level timestamps
-2. GPT-5.4 identifies ~15% of words with highest emotional impact — these render at larger font size (pop effect)
+1. Transcribe the selected voiceover via OpenAI Whisper (`whisper-1`) for word-level timestamps.
+2. GPT-6.3 Astra identifies ~15% of words with highest emotional impact — these render at larger font size (pop effect)
 3. Burn word-by-word captions: uppercase, bold white, black outline, 1 word at a time, ASS format, timed to Whisper output
 4. FFmpeg: combine silent video + voiceover, trim to exact audio duration, burn captions, encode H.264/AAC
 5. Output: 9:16 MP4 per script variant
@@ -179,7 +178,7 @@ Run on at least:
 - Worker start: `celery -A api.celery_app worker --loglevel=info`
 - `DATABASE_URL` uses `postgres://` → `postgresql://` rewrite at config load time (SQLAlchemy 2.0 requirement)
 - `check_same_thread` connect arg stripped for PostgreSQL connections
-- All LLM calls use OpenAI (gpt-5.5 for Opus-equivalent, gpt-5.4 for Haiku-equivalent) — Anthropic API reserved for Claude Code
+- All text and vision calls use OpenAI's `gpt-6.3-astra` through the Responses API.
 
 **What is not being built:**
 - Script editing interface

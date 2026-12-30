@@ -157,7 +157,7 @@ def main():
         print(f"\n[stage 4] generating voiceovers...")
         try:
             voiceovers = generate_voiceovers(run_dir)
-        except (FileNotFoundError, ValueError) as e:
+        except (FileNotFoundError, ValueError, RuntimeError) as e:
             print(f"\nError: {e}", file=sys.stderr)
             sys.exit(1)
 
@@ -174,7 +174,7 @@ def main():
         print(f"\n[stage 5] generating videos...")
         try:
             videos = generate_videos(run_dir)
-        except (FileNotFoundError, RuntimeError) as e:
+        except (FileNotFoundError, RuntimeError, ValueError) as e:
             print(f"\nError: {e}", file=sys.stderr)
             sys.exit(1)
 
@@ -202,4 +202,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Redirected Windows consoles can otherwise fail while printing generated text.
+    if sys.platform == "win32":
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     main()

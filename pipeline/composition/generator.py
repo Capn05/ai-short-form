@@ -6,7 +6,10 @@ from urllib.parse import urlparse
 
 from openai import OpenAI
 
-# Caption settings — tuned for 480p 9:16 (496×864)
+from pipeline.media import FFMPEG
+from pipeline.models import generate_text
+
+# ASS uses a virtual 496×864 canvas that scales with the video resolution.
 WORDS_PER_CAPTION = 1
 CAPTION_FONT = "Arial"
 CAPTION_FONT_SIZE = 35
@@ -45,17 +48,17 @@ def compose(run_dir: Path) -> list[dict]:
 
         audio = audio_by_id[slug]
 
-        mp3_path = Path(audio["audio_path"])
+        voiceover = Path(audio["audio_path"])
         duration = audio["duration_seconds"]
         silent_mp4 = Path(video["video_path"])
 
         # Step 1 — transcribe for word timestamps
         print(f"  transcribing...")
-        words = _transcribe(client, mp3_path)
+        words = _transcribe(client, voiceover)
         print(f"  {len(words)} words")
 
         # Step 1b — mark emotionally impactful words for pop effect
-        _mark_pop_words(words)
+        _mark_pop_words(client, words)
 
         # Step 2 — write ASS subtitle file
         ass_path = final_dir / f"captions_{i + 1:02d}_{slug}.ass"
@@ -65,8 +68,8 @@ def compose(run_dir: Path) -> list[dict]:
         variant_suffix = f"_{i + 1}" if len(video_data) > 1 else ""
         output_path = final_dir / f"{product_slug}_{run_short_id}{variant_suffix}.mp4"
         print(f"  composing...")
-        _ffmpeg_compose(silent_mp4, mp3_path, ass_path, duration, output_path)
-        print(f"  → {output_path.name} ({duration:.1f}s)")
+        _ffmpeg_compose(silent_mp4, voiceover, ass_path, duration, output_path)
+        print(f"  saved {output_path.name} ({duration:.1f}s)")
 
         results.append({
             "script_type_id": slug,
@@ -82,8 +85,8 @@ def compose(run_dir: Path) -> list[dict]:
     return results
 
 
-def _transcribe(client: OpenAI, mp3_path: Path) -> list[dict]:
-    with open(mp3_path, "rb") as f:
+def _transcribe(client: OpenAI, voiceover: Path) -> list[dict]:
+    with open(voiceover, "rb") as f:
         response = client.audio.transcriptions.create(
             model="whisper-1",
             file=f,
@@ -127,25 +130,17 @@ def _write_ass(words: list[dict], ass_path: Path) -> None:
     ass_path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def _mark_pop_words(words: list[dict]) -> None:
+def _mark_pop_words(client: OpenAI, words: list[dict]) -> None:
     if not words:
         return
     try:
-        ac = OpenAI(max_retries=5)
         transcript = " ".join(f"{i}:{w['word']}" for i, w in enumerate(words))
-        response = ac.chat.completions.create(
-            model="gpt-5.4",
-            max_completion_tokens=200,
-            messages=[{
-                "role": "user",
-                "content": (
-                    f"Transcript (index:word):\n{transcript}\n\n"
-                    "Identify the ~15% of words with the most emotional impact or urgency for a short-form video ad caption. "
-                    "Return only a comma-separated list of indices. No other text."
-                ),
-            }],
+        raw, _ = generate_text(
+            client,
+            f"Transcript (index:word):\n{transcript}\n\n"
+            "Identify the ~15% of words with the most emotional impact or urgency for a short-form video ad caption. "
+            "Return only a comma-separated list of indices. No other text.",
         )
-        raw = response.choices[0].message.content.strip() if response.choices[0].message.content else ""
         pop_indices = {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
         for idx in pop_indices:
             if idx < len(words):
@@ -172,11 +167,11 @@ def _group_words(words: list[dict], n: int, min_duration: float = 0.15) -> list[
 def _ffmpeg_compose(
     video: Path, audio: Path, ass: Path, duration: float, output: Path
 ) -> None:
-    ass_filter = f"ass={_escape_filter_path(str(ass))}"
+    ass_filter = f"ass='{_escape_filter_path(str(ass))}'"
 
     result = subprocess.run(
         [
-            "ffmpeg", "-y",
+            FFMPEG, "-y",
             "-i", str(video),
             "-i", str(audio),
             "-map", "0:v",
@@ -184,6 +179,8 @@ def _ffmpeg_compose(
             "-vf", ass_filter,
             "-t", str(duration),
             "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             "-crf", "23",
             "-preset", "fast",
             "-c:a", "aac",
@@ -212,7 +209,7 @@ def _ass_escape(text: str) -> str:
 
 
 def _escape_filter_path(path: str) -> str:
-    return path.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    return path.replace("\\", "/").replace(":", "\\:").replace("'", "'\\\\\\''")
 
 
 def _product_slug(run_dir: Path) -> str:

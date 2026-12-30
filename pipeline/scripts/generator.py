@@ -3,12 +3,15 @@ import random
 from pathlib import Path
 
 from openai import OpenAI
+from openai.types.responses import ResponseUsage
+
+from pipeline.models import generate_text
 
 
 KNOWLEDGE_DIR = Path(__file__).parent.parent / "knowledge"
 
 
-def _build_system_prompt() -> list[dict]:
+def _build_system_prompt() -> str:
     text = """You are an expert UGC scriptwriter for short-form product ads (TikTok, Instagram Reels).
 
 Scripts are for b-roll + voiceover — no talking head, no presenter. The voiceover sounds like a real customer leaving a voice note for a friend: warm, specific, conversational. Never corporate or salesy.
@@ -73,16 +76,17 @@ def generate_scripts(product: dict, output_dir: Path, n: int = 2, voice_persona:
     for i, script_type in enumerate(chosen):
         print(f"[scripts] generating '{script_type['name']}' ({i+1}/{len(chosen)})...")
         script_text, usage = _call_llm(client, product, script_type, voice_persona)
+        details = usage.input_tokens_details if usage else None
 
         result = {
             "script_type_id": script_type["id"],
             "script_type_name": script_type["name"],
             "script": script_text,
             "usage": {
-                "input_tokens": usage.prompt_tokens,
-                "output_tokens": usage.completion_tokens,
-                "cache_read_input_tokens": 0,
-                "cache_creation_input_tokens": 0,
+                "input_tokens": usage.input_tokens if usage else 0,
+                "output_tokens": usage.output_tokens if usage else 0,
+                "cache_read_input_tokens": (details.cached_tokens or 0) if details else 0,
+                "cache_creation_input_tokens": (details.cache_write_tokens or 0) if details else 0,
             },
         }
 
@@ -92,9 +96,9 @@ def generate_scripts(product: dict, output_dir: Path, n: int = 2, voice_persona:
             json.dump(result, f, indent=2)
 
         txt_path = scripts_dir / f"script_{i+1:02d}_{slug}.txt"
-        txt_path.write_text(script_text)
+        txt_path.write_text(script_text, encoding="utf-8")
 
-        print(f"  saved → {script_path.name}")
+        print(f"  saved {script_path.name}")
         _log_usage(result["usage"])
         results.append(result)
 
@@ -105,19 +109,15 @@ def generate_scripts(product: dict, output_dir: Path, n: int = 2, voice_persona:
     return results
 
 
-def _call_llm(client: OpenAI, product: dict, script_type: dict, voice_persona: str | None = None) -> tuple[str, object]:
-    user_message = _build_user_message(product, script_type, voice_persona)
-
-    response = client.chat.completions.create(
-        model="gpt-5.5",
-        max_completion_tokens=2000,
-        messages=[
-            {"role": "system", "content": _build_system_prompt()},
-            {"role": "user", "content": user_message},
-        ],
+def _call_llm(
+    client: OpenAI, product: dict, script_type: dict, voice_persona: str | None = None
+) -> tuple[str, ResponseUsage | None]:
+    return generate_text(
+        client,
+        _build_user_message(product, script_type, voice_persona),
+        instructions=_build_system_prompt(),
+        effort="high",
     )
-
-    return response.choices[0].message.content.strip(), response.usage
 
 
 def _build_user_message(product: dict, script_type: dict, voice_persona: str | None = None) -> str:
@@ -163,7 +163,7 @@ def _build_user_message(product: dict, script_type: dict, voice_persona: str | N
 
 def _load_script_types() -> list[dict]:
     path = KNOWLEDGE_DIR / "script_types.json"
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 

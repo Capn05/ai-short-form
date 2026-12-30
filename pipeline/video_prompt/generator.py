@@ -1,24 +1,18 @@
 import base64
 import json
-import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 from openai import OpenAI
 
+from pipeline.media import FFMPEG
+from pipeline.models import generate_text
+
 SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
-MEDIA_TYPE_MAP = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-}
 
 TARGET_VIDEO_DURATION = 28  # seconds — sweet spot per TikTok/Meta data (21–34s range)
-MAX_CHUNK_DURATION = 9.5    # seconds — stay safely under Seedance's 10s limit
-TARGET_CHUNKS = 3           # 3 × ~9s = ~27s
+TARGET_CHUNKS = 3  # Storyboard sections, combined for a single render when possible.
 
 JSON_SCHEMA = """{
   "hook_type": "<string: the hook type chosen for chunk 1 shot 1>",
@@ -28,8 +22,8 @@ JSON_SCHEMA = """{
   "chunks": [
     {
       "chunk_number": <integer, 1-based>,
-      "total_duration_seconds": <number, max 9.5>,
-      "prompt": "<string: Seedance 2 multi-shot prompt — describe the full sequence of cuts within this chunk, e.g. 'Shot 1 (3s): ... | CUT | Shot 2 (3s): ... | CUT | Shot 3 (3s): ...'>"
+      "total_duration_seconds": <number, approximately one third of the video>,
+      "prompt": "<string: multi-shot prompt with shots separated by ' | CUT | '>"
     }
   ]
 }"""
@@ -51,8 +45,8 @@ def generate_video_prompts(product: dict, run_dir: Path, voice_persona: str | No
     client = OpenAI(max_retries=5)
 
     # Call 1: pick reference image from all product images
-    all_image_blocks = _load_images(product.get("images", []), limit=8)
-    ref_image_block, ref_image_path = _select_reference_image(client, all_image_blocks, product.get("images", []))
+    images = _load_images(product.get("images", []), limit=8)
+    ref_image_url, ref_image_path = _select_reference_image(client, images)
 
     # Call 2: extract product mechanics from video frames (if video exists)
     video_frames = _load_product_video(product.get("video"))
@@ -66,7 +60,7 @@ def generate_video_prompts(product: dict, run_dir: Path, voice_persona: str | No
             f"[video_prompts] generating chunk prompts for '{script['script_type_name']}' ({i + 1}/{len(scripts)})..."
         )
 
-        raw = _generate_prompts(client, system_prompt, product, script, ref_image_block, mechanics, voice_persona)
+        raw = _generate_prompts(client, system_prompt, product, script, ref_image_url, mechanics, voice_persona)
 
         output = {
             "script_type_id": script["script_type_id"],
@@ -89,7 +83,7 @@ def generate_video_prompts(product: dict, run_dir: Path, voice_persona: str | No
         total = raw["total_duration_seconds"]
         n_chunks = len(raw["chunks"])
         hook = raw.get("hook_type", "unknown")
-        print(f"  {n_chunks} chunks, ~{total}s total, hook: {hook} → {out_path.name}")
+        print(f"  {n_chunks} chunks, ~{total}s total, hook: {hook} -> {out_path.name}")
         results.append(output)
 
     summary_path = prompts_dir / "video_prompts.json"
@@ -101,47 +95,35 @@ def generate_video_prompts(product: dict, run_dir: Path, voice_persona: str | No
 
 def _select_reference_image(
     client: OpenAI,
-    image_blocks: list[dict],
-    image_paths: list[str],
-) -> tuple[dict | None, str | None]:
-    if not image_blocks:
+    images: list[tuple[str, str]],
+) -> tuple[str | None, str | None]:
+    if not images:
         return None, None
 
-    if len(image_blocks) == 1:
-        return image_blocks[0], image_paths[0]
+    if len(images) == 1:
+        return images[0]
 
-    print(f"  [video_prompts] selecting best reference image from {len(image_blocks)}...")
-
-    content = [
-        {
-            "type": "text",
-            "text": (
-                "These are product images. Return ONLY a JSON object with the 0-based index of the single best "
-                "reference image — the clearest shot of the product alone, ideally against a plain background, "
-                "not a lifestyle or in-use photo. Format: {\"index\": N}"
-            ),
-        }
-    ]
-    content.extend(image_blocks)
-
-    response = client.chat.completions.create(
-        model="gpt-5.4",
-        max_completion_tokens=32,
-        messages=[{"role": "user", "content": content}],
-    )
+    print(f"  [video_prompts] selecting best reference image from {len(images)}...")
 
     try:
-        text = response.choices[0].message.content
+        text, _ = generate_text(
+            client,
+            "These are product images. Return ONLY a JSON object with the 0-based index of the single best "
+            "reference image — the clearest shot of the product alone, ideally against a plain background, "
+            'not a lifestyle or in-use photo. Format: {"index": N}',
+            images=[url for url, _ in images],
+            json_output=True,
+        )
         idx = json.loads(text)["index"]
-        idx = max(0, min(idx, len(image_blocks) - 1))
+        idx = max(0, min(idx, len(images) - 1))
         print(f"  [video_prompts] selected image index {idx}")
-        return image_blocks[idx], image_paths[idx]
+        return images[idx]
     except Exception as e:
         print(f"  [video_prompts] image selection failed ({e}), using index 0")
-        return image_blocks[0], image_paths[0]
+        return images[0]
 
 
-def _describe_mechanics(client: OpenAI, video_frames: list[dict], product: dict | None = None) -> str | None:
+def _describe_mechanics(client: OpenAI, video_frames: list[str], product: dict | None = None) -> str | None:
     if not video_frames:
         return None
 
@@ -151,26 +133,14 @@ def _describe_mechanics(client: OpenAI, video_frames: list[dict], product: dict 
     if product:
         context = f"Product: {product.get('product_name', '')}\n\nDescription:\n{product.get('description', '').strip()[:600]}\n\n"
 
-    content = [
-        {
-            "type": "text",
-            "text": (
-                f"{context}These are frames from a product demo video. In 2–3 sentences, describe exactly how this "
-                "product is physically used — what the user's hands do step by step, what opens, closes, pours, or "
-                "dispenses. Focus only on physical mechanics, not features or benefits. Be literal and specific."
-            ),
-        }
-    ]
-    content.extend(video_frames)
-
-    response = client.chat.completions.create(
-        model="gpt-5.4",
-        max_completion_tokens=150,
-        messages=[{"role": "user", "content": content}],
-    )
-
     try:
-        mechanics = response.choices[0].message.content.strip()
+        mechanics, _ = generate_text(
+            client,
+            f"{context}These are frames from a product demo video. In 2–3 sentences, describe exactly how this "
+            "product is physically used — what the user's hands do step by step, what opens, closes, pours, or "
+            "dispenses. Focus only on physical mechanics, not features or benefits. Be literal and specific.",
+            images=video_frames,
+        )
         print(f"  [video_prompts] mechanics: {mechanics[:100]}...")
         return mechanics
     except Exception as e:
@@ -183,7 +153,7 @@ def _generate_prompts(
     system_prompt: str,
     product: dict,
     script: dict,
-    ref_image_block: dict | None,
+    ref_image_url: str | None,
     mechanics: str | None,
     voice_persona: str | None,
 ) -> dict:
@@ -200,6 +170,7 @@ def _generate_prompts(
 
     persona_line = f"\nVoice persona: {voice_persona} — any person visible in shots should match this. Do not describe their clothing or appearance in the prompt — just ensure the demographic matches." if voice_persona else ""
     mechanics_line = f"\nHow the product physically works: {mechanics}" if mechanics else ""
+    reference_line = "Use the attached product reference for colors, textures, and product details." if ref_image_url else ""
 
     text = f"""Product: {product['product_name']}
 Price: {product['price']}
@@ -212,60 +183,32 @@ Voiceover script:
 {script['script']}
 
 Voiceover duration: ~{voiceover_duration}s
-Target video: {TARGET_VIDEO_DURATION}s total, {TARGET_CHUNKS} chunks of up to {MAX_CHUNK_DURATION}s each{persona_line}{mechanics_line}
+Target video: {TARGET_VIDEO_DURATION}s total, {TARGET_CHUNKS} roughly equal chunks{persona_line}{mechanics_line}
 
-Generate {TARGET_CHUNKS} Seedance 2 chunk prompts that cover the full video. Each chunk prompt must describe a sequence of 2–4 cuts using " | CUT | " as the separator between shots. Every shot must specify: subject, action, camera angle, movement, lighting, and setting.
+Generate {TARGET_CHUNKS} Seedance chunk prompts that cover the full video. Each chunk prompt must describe a sequence of 2–4 shots using " | CUT | " as the separator. Every shot must specify: subject, action, camera angle, movement, lighting, and setting.
 
-The product reference image is attached — use it for colors, textures, and product details.
+{reference_line}
 
 Respond with ONLY a JSON object matching this exact schema:
 {JSON_SCHEMA}"""
 
-    content = [{"type": "text", "text": text}]
-    if ref_image_block:
-        content.append(ref_image_block)
-
-    response = client.chat.completions.create(
-        model="gpt-5.5",
-        max_completion_tokens=4000,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": content},
-        ],
+    raw, _ = generate_text(
+        client,
+        text,
+        instructions=system_prompt,
+        images=[ref_image_url] if ref_image_url else None,
+        json_output=True,
+        effort="high",
     )
-
-    return _parse_json_response(response.choices[0].message.content)
-
-
-def _clean_json(s: str) -> str:
-    return re.sub(r",\s*([}\]])", r"\1", s)
+    return json.loads(raw)
 
 
-def _parse_json_response(text: str) -> dict:
-    match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if match:
-        return json.loads(_clean_json(match.group(1)))
-
-    start = text.find("{")
-    if start != -1:
-        depth = 0
-        for i, ch in enumerate(text[start:], start):
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    return json.loads(_clean_json(text[start : i + 1]))
-
-    raise RuntimeError(f"Could not extract JSON from response:\n{text[:500]}")
-
-
-def _build_system_prompt(voice_persona: str | None = None) -> list[dict]:
+def _build_system_prompt(voice_persona: str | None = None) -> str:
     system_text = f"""You are writing video prompts that will generate footage meant to look exactly like a real customer filmed it on their phone and posted it to TikTok. The viewer must not be able to tell it is an ad. Every prompt you write should produce footage that looks indistinguishable from organic UGC — slightly imperfect, casually filmed, real home environment. If a shot could appear in a professionally produced commercial, rewrite it.
 
-Your job: take a voiceover script and product details, then output a complete set of Seedance 2 chunk prompts. Each chunk is one Seedance 2 generation call (max {MAX_CHUNK_DURATION}s). Seedance supports multiple cuts within a single generation — use " | CUT | " to signal cut points within a chunk prompt.
+Your job: take a voiceover script and product details, then output a complete set of Seedance 2.6 Flash chunk prompts. They form one continuous storyboard and may be rendered together. Use " | CUT | " between shots. Keep each chunk under 300 English words and omit shot numbers and timestamps so the sequence can follow the recorded voiceover.
 
-TARGET: {TARGET_VIDEO_DURATION}s total video, {TARGET_CHUNKS} chunks of up to {MAX_CHUNK_DURATION}s each.
+TARGET: {TARGET_VIDEO_DURATION}s total video, {TARGET_CHUNKS} roughly equal chunks.
 
 FORMAT RULES:
 - POV/b-roll only. No sustained presenter-to-camera monologue. Hands, side profile, and incidental face (holding product toward camera, glancing at camera, reacting) are all fine — extended direct address never.
@@ -324,23 +267,12 @@ def _estimate_duration(script_text: str) -> float:
     return round(words / 2.5, 1)  # 150 wpm
 
 
-def _detect_media_type(raw: bytes, ext: str) -> str:
-    if raw[:3] == b"\xff\xd8\xff":
-        return "image/jpeg"
-    if raw[:8] == b"\x89PNG\r\n\x1a\n":
-        return "image/png"
-    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        return "image/webp"
-    if raw[:6] in (b"GIF87a", b"GIF89a"):
-        return "image/gif"
-    return MEDIA_TYPE_MAP.get(ext, "image/jpeg")
-
-
-def _load_images(image_paths: list[str], limit: int = 8, max_size: int = 512) -> list[dict]:
+def _load_images(image_paths: list[str], limit: int = 8, max_size: int = 512) -> list[tuple[str, str]]:
+    """Keep each vision input paired with its file even when a photo is skipped."""
     from PIL import Image
     import io
 
-    blocks = []
+    images = []
     for path_str in image_paths[:limit]:
         path = Path(path_str)
         ext = path.suffix.lower()
@@ -354,7 +286,6 @@ def _load_images(image_paths: list[str], limit: int = 8, max_size: int = 512) ->
                 )
                 continue
             path = converted
-            ext = ".png"
 
         try:
             img = Image.open(path).convert("RGB")
@@ -363,19 +294,14 @@ def _load_images(image_paths: list[str], limit: int = 8, max_size: int = 512) ->
             img.save(buf, format="JPEG", quality=85)
             raw = buf.getvalue()
             data = base64.standard_b64encode(raw).decode("utf-8")
-            blocks.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{data}"},
-                }
-            )
+            images.append((f"data:image/jpeg;base64,{data}", str(path)))
         except Exception as e:
             print(f"  [video_prompts] warning: failed to load {path.name}: {e}")
 
-    return blocks
+    return images
 
 
-def _load_product_video(video_path: str | None, fps: str = "1/3") -> list[dict]:
+def _load_product_video(video_path: str | None, fps: str = "1/3") -> list[str]:
     if not video_path:
         return []
     path = Path(video_path)
@@ -385,7 +311,7 @@ def _load_product_video(video_path: str | None, fps: str = "1/3") -> list[dict]:
         with tempfile.TemporaryDirectory() as tmp:
             frame_pattern = str(Path(tmp) / "frame_%02d.jpg")
             subprocess.run(
-                ["ffmpeg", "-y", "-i", str(path), "-vf", f"fps={fps}", "-q:v", "3", frame_pattern],
+                [FFMPEG, "-y", "-i", str(path), "-vf", f"fps={fps}", "-q:v", "3", frame_pattern],
                 capture_output=True,
             )
             frames = sorted(Path(tmp).glob("frame_*.jpg"))
@@ -393,7 +319,7 @@ def _load_product_video(video_path: str | None, fps: str = "1/3") -> list[dict]:
             for frame in frames:
                 raw = frame.read_bytes()
                 data = base64.standard_b64encode(raw).decode("utf-8")
-                blocks.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
+                blocks.append(f"data:image/jpeg;base64,{data}")
         print(f"  [video_prompts] extracted {len(blocks)} frames from product video")
         return blocks
     except Exception as e:

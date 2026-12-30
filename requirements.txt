@@ -1,9 +1,8 @@
 anthropic>=0.49.0
-openai>=1.0.0
-replicate>=0.30.0
+openai>=3.76.1,<4
+replicate>=1.0.7,<2
 python-dotenv>=1.0.0
 elevenlabs>=1.0.0
-mutagen>=1.47.0
 playwright==1.44.0
 requests==2.31.0
 beautifulsoup4==4.12.3

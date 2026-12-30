@@ -91,11 +91,11 @@ export default function Home() {
         <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-gray-500 font-medium">
           <span>ElevenLabs</span>
           <span className="text-gray-300">·</span>
-          <span>Seedance 2</span>
+          <span>Seedance 2.6 Flash</span>
           <span className="text-gray-300">·</span>
-          <span>GPT-5.5</span>
+          <span>GPT-6.3 Astra</span>
           <span className="text-gray-300">·</span>
-          <span>GPT Images 2.0</span>
+          <span>GPT Image 2.6 Sunburst</span>
         </div>
       </section>
 

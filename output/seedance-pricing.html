@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dropgen · Cost per ad</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f8;color:#182936;font:15px/1.5 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:32px 24px 60px}
+header,.line,.top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+header{color:#516374;font-size:13px;margin-bottom:30px;border-bottom:1px solid #d5dee4;padding-bottom:14px}
+header b{color:#132d39;font-size:18px}
+h1,h2,p{margin:0}h1{font-size:clamp(30px,4vw,44px);line-height:1.2;letter-spacing:-1.4px}
+h2{font-size:20px;letter-spacing:-.4px;margin-bottom:12px}
+p{color:#516374;margin-top:7px}
+.grid{display:grid;grid-template-columns:1fr 1.12fr;gap:20px;margin:24px 0}
+section{background:white;border:1px solid #dce3e8;border-radius:16px;padding:24px;min-width:0}
+label{display:block;font-size:13px;font-weight:600;margin-top:12px}
+select,input{display:block;font:inherit;font-size:15px;font-weight:400;padding:10px;border-radius:8px;border:1px solid #c6d2da;background:white;color:#192c39;width:100%;margin-top:5px}
+select:disabled{color:#6c7884;background:#f3f6f8}
+.option{display:flex;gap:8px;align-items:center}.option input{margin:0;width:16px;height:16px;accent-color:#087063}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+details{margin-top:20px;border-top:1px solid #e1e7eb;padding-top:14px}
+summary{cursor:pointer;font-size:14px;color:#006858;font-weight:600}
+small,.small{font-size:13px;color:#516374}
+.summary{background:#0f2c36;color:white;border:0;display:flex;flex-direction:column}
+.summary h2{font-weight:500;font-size:16px;margin:0;color:#cde0e5}
+.summary p,.summary small{color:#c1d5dc}
+#total{font-size:48px;font-weight:650;letter-spacing:-1.7px;line-height:1.3}
+#left{font-size:24px;font-weight:650;color:#8ceacf}
+#left.loss{color:#ffb69f}
+#bar{height:9px;background:#96a7f4;overflow:hidden;border-radius:5px;margin:18px 0}
+#bar div{height:100%;background:#68d6b7}
+.line{padding:5px 0}
+.line strong{font-weight:600}
+.line b{color:#99f1d7}
+#calc{font-size:13px;margin:1px 0 10px}
+hr{width:100%;margin:16px 0 8px;border:none;border-top:1px solid #34515c}
+#explain{font-size:13px;line-height:1.5;margin-top:10px}
+button{font:inherit;color:#087063;cursor:pointer;background:transparent;border:1px solid #bdcfd4;border-radius:6px;padding:3px 9px}
+button:hover,button.active{background:#ddf5ee;border-color:#188a75}
+a{color:#006858;text-underline-offset:3px}
+.scroll{overflow:auto;margin:16px -8px 0}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+th,td{text-align:right;padding:10px 9px;border-bottom:1px solid #e6ebef}
+th{font-weight:600;color:#5a6976;font-size:13px;background:#f6f8fa}
+td:first-child,th:first-child{text-align:left}
+tr.chosen{background:#e7f8f3}
+.negative{color:#a53925}.positive{color:#006858}
+footer{padding:10px 4px 0}
+footer p{font-size:13px;margin-top:12px}
+@media(max-width:760px){main{padding:20px 12px}.grid{grid-template-columns:1fr;gap:14px;margin:18px 0}section{padding:18px}.pair{gap:12px}header{margin-bottom:22px;align-items:center}header span{text-align:right}.top{flex-wrap:wrap}th,td{padding:9px 7px}h2{font-size:18px}#total{font-size:42px}}
+</style>
+</head>
+<body>
+<main>
+<header><b>Dropgen</b><span>API price snapshot &nbsp;·&nbsp; Dec 29, 2026 &nbsp;·&nbsp; USD</span></header>
+<h1>What does one ad cost?</h1>
+<p>Compare video models, change the inputs, and see how much of each sale covers your other costs.</p>
+<div class="grid">
+<section>
+<div class="top"><h2>Ad settings</h2><button type="button" id="reset">Reset</button></div>
+<form id="settings">
+<label>Seedance model and resolution<select id="model"></select></label>
+<div class="pair">
+<label>Original voiceover (s)<input id="seconds" type="number" min="4" max="45" step="0.01" value="28"></label>
+<label>Sale price per ad ($)<input id="sale" type="number" min="0" step="0.01" value="6"></label>
+</div>
+<label>Seedance inputs<select id="mode">
+<option value="auto">Product photo, then chain if too long</option>
+<option value="photo">Product photos on every clip, no video</option>
+<option value="text">Text only, skip the image edit</option>
+<option value="video">Video reference on every clip</option>
+<option value="three">Three clips, each after the first uses video</option>
+</select></label>
+<label class="option"><input id="fit" type="checkbox" checked>Fit voiceovers up to 33 seconds into one 30-second clip</label>
+<p class="small" id="hint"></p>
+<details>
+<summary>Adjust GPT, product image and voice costs</summary>
+<label>Text and vision model<select id="gpt">
+<option value="8,40">GPT-6.3 Astra</option>
+<option value="2,10">GPT-6.2 Sol</option>
+<option value="1,5">GPT-6.1 Terra</option>
+<option value="0.1,0.5">GPT-6 Luna</option>
+</select></label>
+<div class="pair">
+<label>Total input tokens<input id="tin" type="number" min="0" step="1" value="20000"></label>
+<label>Total output tokens<input id="tout" type="number" min="0" step="1" value="5000"></label>
+</div>
+<p class="small">Across all text and vision requests. Count reasoning in the output. Standard uncached rates apply.</p>
+<label>GPT Image 2.6 Sunburst · one 1024 × 1024 edit<select id="image">
+<option value="max">Max</option><option value="xhigh">Extra high</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="skip">Skip or use cached edit</option>
+</select></label>
+<label>Eleven v3 characters<input id="chars" type="number" min="0" step="1" value="400"></label>
+<p class="small">These are sample usage values. They stay fixed as the duration changes. Set characters to zero to exclude voice generation.</p>
+</details>
+</form>
+</section>
+<section class="summary" aria-live="polite">
+<h2>Estimated API cost per ad</h2>
+<div class="top"><div id="total"></div><small id="job"></small></div>
+<div id="bar"><div id="fill"></div></div>
+<div class="line"><b id="videoName"></b><b id="videoCost"></b></div>
+<p id="calc"></p>
+<div class="line"><span id="gptName"></span><strong id="textCost"></strong></div>
+<div class="line"><span>Product image edit</span><strong id="imageCost"></strong></div>
+<div class="line"><span>ElevenLabs voiceover</span><strong id="voiceCost"></strong></div>
+<div class="line"><span>Whisper captions</span><strong id="whisperCost"></strong></div>
+<hr>
+<div class="line"><span>Sale price less API costs</span><span id="left"></span></div>
+<p id="explain"></p>
+</section>
+</div>
+<section>
+<h2>Compare all Seedance 2.x options</h2>
+<p id="tablehelp"></p>
+<div class="scroll">
+<table>
+<thead><tr><th>Model and size</th><th>Clip limit</th><th>Text / photo per s</th><th>With video per s</th><th>Video cost</th><th>All APIs</th><th>Left per ad</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<p class="small">Select a model above or use a row button. The rate depends on whether that render receives a video file. A demo analyzed separately by GPT doesn’t trigger the video rate. Replicate lists no separate audio surcharge for these configurations.</p>
+</section>
+<footer>
+<p><strong>How to read this estimate.</strong> One sale, one ad, successful renders only. Excludes payment fees, hosting, storage, tax, subscription minimums and retries. Totals use unrounded amounts. The calculator runs locally and does not call any APIs or update your app.</p>
+<p>With fitting enabled, 30-second models speed up recordings longer than 30 and up to 33 seconds by at most 10%. Longer recordings stay at their original speed and use three clips. Seedance 2.0 models have a 15-second limit. The forced three-clip option keeps the original speed. Generated time rounds up to whole seconds, with a minimum of four seconds per clip.</p>
+<p>One new image edit assumes 1,000 image input tokens and 50 text input tokens. The quality setting determines the estimated output tokens. Eleven v3 is $0.08 per 1,000 characters. Whisper is $0.006 per minute, prorated here. Actual bills depend on usage and account terms.</p>
+<p>Replicate rate cards &nbsp; <span id="links"></span></p>
+<p>Other sources &nbsp;
+<a href="https://developers.openai.com/api/docs/pricing">OpenAI pricing</a> ·
+<a href="https://developers.openai.com/api/docs/guides/image-generation#calculating-costs">Image calculator</a> ·
+<a href="https://elevenlabs.io/pricing/api">ElevenLabs</a> ·
+<a href="https://developers.openai.com/api/docs/models/whisper-1">Whisper</a></p>
+</footer></main>
+<script>
+const rows=[["2.6","720p","2.6",30,0.2527,1.0584],["2.6","4k","2.6",30,1.22,5.08],["2.6 Flash","720p","2.6-flash",30,0.1015,0.4234],["2.6 Flash","1080p","2.6-flash",30,0.2041,0.8506],["2.5","480p","2.5",30,0.1028,0.4304],["2.5","720p","2.5",30,0.2312,0.9676],["2.5","4k","2.5",30,1.1,4.6],["2.0","480p","2.0",15,0.08,0.1],["2.0","720p","2.0",15,0.18,0.22],["2.0","1080p","2.0",15,0.45,0.55],["2.0","4k","2.0",15,1,1.25],["2.0 Fast","480p","2.0-fast",15,0.07,0.08],["2.0 Fast","720p","2.0-fast",15,0.15,0.17],["2.0 Mini","480p","2.0-mini",15,0.04,0.05],["2.0 Mini","720p","2.0-mini",15,0.09,0.11]];
+const outputTokens={"low":824,"medium":1449,"high":1756,"xhigh":3122,"max":7024};
+const el=id=>document.getElementById(id);
+const show=(id,value)=>el(id).textContent=value;
+const usd=(n,d=2)=>n.toLocaleString("en-US",{style:"currency",currency:"USD",minimumFractionDigits:d,maximumFractionDigits:d});
+const val=id=>Math.max(0,Number(el(id).value)||0);
+const label=row=>row[0]+" · "+(row[1]==="4k"?"4K":row[1]);
+rows.forEach((r,i)=>{
+  const isDefault = r[2]==="2.6-flash" && r[1]==="720p";
+  el('model').add(new Option("Seedance "+label(r),i,isDefault,isDefault));
+});
+el('links').innerHTML=Array.from(new Map(rows.map(r=>[r[2],r[0]])),([id,name])=>'<a href="https://replicate.com/bytedance/seedance-'+id+'#pricing">'+name+'</a>').join(" · ");
+function update(){
+  const audio=Math.min(45,Math.max(4,val('seconds'))),mode=el('mode').value,selected=val('model');
+  el('fit').disabled=mode==='three';
+  const fit=el('fit').checked&&!el('fit').disabled&&audio>30&&audio<=33;
+  const [inPrice,outPrice]=el('gpt').value.split(',').map(Number);
+  const text=(inPrice*val("tin")+outPrice*val("tout"))/1e6;
+  el('image').disabled=mode==='text';
+  const img=mode==='text'||el("image").value==='skip'?0:(8000+250+30*outputTokens[el("image").value])/1e6;
+  const voice=val("chars")*.08/1000,price=val("sale");
+  show("textCost",usd(text,4));show("imageCost",usd(img,4));show("voiceCost",usd(voice,4));
+  show("gptName",el("gpt").selectedOptions[0].text);
+  show("tablehelp","Estimates for a "+audio+"s recording at "+usd(price)+" per sale."+(fit?" Models with a 30s limit use the adjusted 30s audio.":""));
+  el('rows').innerHTML=rows.map((r,i)=>{
+    const [name,res,slug,limit,photoRate,videoRate]=r;
+    const adjusted=fit&&limit===30;
+    const duration=adjusted?30:audio;
+    const sec=Math.ceil(duration);
+    const whisper=duration*.006/60,other=text+img+voice+whisper;
+    const split=mode==="three"||sec>limit;
+    const billed=split?Math.max(12,sec):sec;
+    const clips=split?[0,1,2].map(j=>Math.floor(billed/3)+(j<billed%3?1:0)):[billed];
+    const vid=mode==="video"?billed:(mode==="three"||mode==="auto")&&split?billed-clips[0]:0;
+    const pic=billed-vid;
+    const cost=(Math.round(10000*photoRate)*pic+Math.round(10000*videoRate)*vid)/10000;
+    const total=cost+other,left=price-total;
+    if(selected===i){
+      show("videoName","Seedance "+label(r));
+      show("whisperCost",usd(whisper,4));
+      show("videoCost",usd(cost));show("total",usd(total));show("left",usd(left));
+      el("left").className=left<0?"loss":"";
+      show("job",clips.length+(split?" renders":" render")+" · "+billed+"s billed");
+      el("fill").style.width=100*cost/total+"%";
+      show("calc",[pic?pic+"s × "+usd(photoRate,4)+" without video":"",vid?vid+"s × "+usd(videoRate,4)+" with video":""].filter(Boolean).join(" + "));
+      show("hint",audio!==val('seconds')?"Duration must be 4–45 seconds. Showing "+audio+"s.":adjusted?"One 30s render at "+(audio/30).toFixed(4)+"× voiceover speed.":split?"Three renders of "+clips.join(" + ")+" seconds. "+vid+" seconds use the video rate.":"One render. This model supports up to "+limit+" seconds per clip.");
+      show("explain","Video makes up "+(100*cost/total).toFixed(1)+"% of API spend. "+(left<0?"The API costs alone exceed the sale price.":"The remaining amount still needs to cover fees, hosting and any retries."));
+    }
+    return '<tr class="'+(selected===i?'chosen':'')+'"><td><button class="'+(selected===i?'active':'')+'" data-row="'+i+'">'+label(r)+'</button></td><td>'+limit+'s</td><td>'+usd(photoRate,4)+'</td><td>'+usd(videoRate,4)+'</td><td>'+usd(cost)+'</td><td><b>'+usd(total)+'</b></td><td class="'+(left<0?'negative':'positive')+'">'+usd(left)+'</td></tr>';
+  }).join("");
+}
+el("rows").onclick=e=>{if(e.target.dataset.row!==undefined){el("model").value=e.target.dataset.row;update();el('settings').scrollIntoView({block:'nearest'})}};
+el("settings").oninput=update;
+el("settings").onsubmit=e=>e.preventDefault();
+el("reset").onclick=()=>{el("settings").reset();update()};
+update();
+</script>
+</body></html>
