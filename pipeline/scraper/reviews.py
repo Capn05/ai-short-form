@@ -77,18 +77,28 @@ GENERIC_SELECTORS = [
 
 
 def scrape_page_content(url: str, skip_reviews: bool = False) -> dict:
-    """Returns rendered description text, reviews, and hero video URL in a single browser session."""
+    """Collect product markup, description, reviews and video in one browser visit."""
     description = ""
     reviews = []
     video_url = None
+    result = {}
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            response = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            if response:
+                result["status"] = response.status
+                if not response.ok:
+                    if response.status == 429:
+                        result["retry_after"] = response.headers.get("retry-after")
+                    return {**result, "description": "", "reviews": [], "video_url": None}
             page.wait_for_timeout(3000)
+
+            result["html"] = page.content()
+            result["url"] = page.url
 
             description = _extract_description(page)
             video_url = _extract_video_url(page)
@@ -125,7 +135,7 @@ def scrape_page_content(url: str, skip_reviews: bool = False) -> dict:
         finally:
             browser.close()
 
-    return {"description": description, "reviews": reviews[:10], "video_url": video_url}
+    return {**result, "description": description, "reviews": reviews[:10], "video_url": video_url}
 
 
 def _extract_with_config(page, config: dict) -> list[dict]:
