@@ -58,7 +58,7 @@ The CLI and worker share the model settings in `pipeline/models.py`. [Seedance 2
 - GPT-6.3 Astra writes each script.
 - 10 script types defined in `pipeline/knowledge/script_types.json`: Pattern Interrupt, Curiosity Gap, Social Proof, PAS, Before/After, Educational, Personal Story, Comparison, Urgency/Scarcity, Aspirational Identity
 - Script type is selected randomly per run; `--n-scripts 2` selects two distinct types
-- Format: 55–70 spoken words, ElevenLabs v3 emotion/delivery tags embedded inline (e.g. `[matter-of-fact]`, `[warm]`, `[thoughtful pause]`)
+- Each script contains 55–70 spoken words with inline Eleven v4 delivery cues such as `[matter-of-fact]`, `[warm]` and `[short pause]`.
 - CTA is type-specific — each script type has its own CTA guidance in `script_types.json`, no hardcoded formula
 - Output: JSON per script variant + plain text file, summary `scripts.json`
 
@@ -84,7 +84,7 @@ The system prompt encodes all Phase 0 learnings: POV/b-roll only, no presenter t
 
 ### Stage 4 — Voiceover Generation
 
-- ElevenLabs v3 model (`eleven_v3`) — supports inline emotion and delivery tags from Stage 2 scripts
+- Eleven v4 (`eleven_v4`) reads the Stage 2 script as written. Its punctuation and inline tags guide the pace and delivery.
 - Voice persona fetched from ElevenLabs API (gender, age, accent) and passed to Stage 2 and Stage 3 so scripts and shot descriptions match the voice
 - Measure decoded audio so MP3 padding does not inflate the duration. Keep the original MP3 for every script.
 - For recordings over 30 and up to 33 seconds, FFmpeg increases the tempo by up to 10% while preserving pitch. The adjusted 30-second WAV is used for both transcription and final audio. Shorter and longer recordings keep their original speed.

@@ -44,11 +44,12 @@ TONE BY PRODUCT CATEGORY:
 - Fitness / performance: direct, energetic, results-focused — energy 7/10
 - If the product doesn't fit a category above, infer the right energy from the product's core emotional benefit
 
-EMOTION TAGS (ElevenLabs v3 — consumed by TTS, not spoken aloud):
+EMOTION TAGS (ElevenLabs v4 — consumed by TTS, not spoken aloud):
 Emotion tags: [sad], [thoughtful], [happy], [excited], [calm], [curious], [wistful], [matter-of-fact], [warm], [amused], [reflective], [lighthearted]
 Delivery tags: [whispers], [speaking softly], [pause], [short pause], [sighs], [laughs], [light chuckle], [exhales]
 
 Tag rules:
+- Let the pace follow the thought. Use punctuation for natural pauses and vary the rhythm as the speaker reacts.
 - Place immediately before the text they affect, no space between tag and word
 - Use 2–4 tags per script — enough to shape the arc, not so many it feels mechanical
 - Emotional arc: [relatable problem] → [curious/thoughtful discovery] → [warm result]

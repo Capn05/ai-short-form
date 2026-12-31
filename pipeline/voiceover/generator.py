@@ -11,14 +11,12 @@ from pipeline.voiceover.timing import prepare_voiceover
 # ── Config ────────────────────────────────────────────────────────────────────
 # Set ELEVENLABS_VOICE_ID in your environment, or replace the fallback string.
 VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "YOUR_VOICE_ID_HERE")
-MODEL_ID = "eleven_v3"
+MODEL_ID = "eleven_v4"
 OUTPUT_FORMAT = "mp3_44100_128"
 
 VOICE_SETTINGS = VoiceSettings(
     stability=0.5,
     similarity_boost=0.75,
-    style=0.0,
-    use_speaker_boost=True,
 )
 
 
@@ -51,8 +49,7 @@ def generate_voiceovers(run_dir: Path) -> list[dict]:
         script = vp["script"]
         voiceover_notes = vp.get("voiceover_notes", "")
 
-        # Prepend delivery notes as a silent context hint via a system-style prefix
-        # ElevenLabs ignores non-speech text but the notes inform our own QA
+        # Keep the storyboard notes in the manifest. Only the script contains spoken text and cues.
         audio_bytes = _call_elevenlabs(client, script)
 
         slug = vp["script_type_id"]
@@ -83,7 +80,7 @@ def _call_elevenlabs(client: ElevenLabs, text: str) -> bytes:
         try:
             audio_generator = client.text_to_speech.convert(
                 voice_id=VOICE_ID,
-                text=f"[fast paced]{text}",
+                text=text,
                 model_id=MODEL_ID,
                 output_format=OUTPUT_FORMAT,
                 voice_settings=VOICE_SETTINGS,

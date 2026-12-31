@@ -9,6 +9,8 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
+
 from pipeline.composition import generator as composition
 from pipeline.media import FFMPEG
 from pipeline.video import generator as video
@@ -22,6 +24,39 @@ class VoiceoverTimingTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.run_dir = Path(temp.name)
         self.source = self.run_dir / "original.mp3"
+
+    def test_v4_preserves_script_pacing_and_configured_voice(self):
+        scripts = ["[amused]Wait… really? [short pause]Yeah.", "Take your time."]
+        prompts = self.run_dir / "video_prompts"
+        prompts.mkdir()
+        (prompts / "video_prompts.json").write_text(json.dumps([
+            {"script_type_id": str(i), "script_type_name": "Demo", "script": text,
+             "voiceover_notes": "Delivery notes for review only."}
+            for i, text in enumerate(scripts)
+        ]))
+        sent = []
+
+        def respond(request):
+            self.assertEqual(request.url.path, "/v1/text-to-speech/test-voice")
+            self.assertEqual(request.url.params["output_format"], "mp3_44100_128")
+            sent.append(json.loads(request.read()))
+            return httpx.Response(200, content=b"mock audio", headers={"Content-Type": "audio/mpeg"})
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+            client = voiceover.ElevenLabs(api_key="test", httpx_client=http)
+            with patch.object(voiceover, "VOICE_ID", "test-voice"), \
+                 patch.object(voiceover, "ElevenLabs", return_value=client), \
+                 patch.object(timing, "_decoded_duration", return_value=4.0):
+                voiceover.generate_voiceovers(self.run_dir)
+
+        manifest = json.loads((self.run_dir / "audio" / "audio.json").read_text())
+        self.assertEqual([body["text"] for body in sent], scripts)
+        self.assertEqual(len(manifest), len(scripts))
+        for body, entry in zip(sent, manifest):
+            self.assertEqual(body["model_id"], "eleven_v4")
+            self.assertEqual(body["voice_settings"], {"stability": 0.5, "similarity_boost": 0.75})
+            self.assertEqual(entry["model_id"], body["model_id"])
+            self.assertEqual(entry["voice_id"], "test-voice")
 
     def test_only_voiceovers_within_ten_percent_are_sped_up(self):
         for seconds in (29.99, 30, 30.01, 31.1, 33, 33.01, 40):
